@@ -40,7 +40,7 @@ export const configSchema = z.object({
 	schedule: z.string(),
 	apiBase: z.string().regex(/^https:\/\/[^\s/]+$/), // the WASM runtime has no URL global, so no .url()
 	marketIds: z.array(z.string().regex(/^\d+$/)).min(1), // watched by the cron trigger
-	predgePublicKey: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/), // pinned ed25519 key (kid 13fa3d18a369e6c7)
+	predgePublicKey: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/), // pinned ed25519 key (kid 998912866a4361a5)
 	checkKeySet: z.boolean(),
 	read: z.object({
 		chainSelectorName: z.string(), // "polygon-mainnet"
@@ -82,6 +82,7 @@ export function encodeReport(r: EvidenceResult): Hex {
 // Only flat strings leave the node, so the identical-per-field consensus is well defined.
 export type NodeObservation = {
 	market_id: string
+	version: string // envelope version: which message the signature covers
 	canonical: string
 	signature: string
 	public_key: string
@@ -99,7 +100,7 @@ export const fetchAndVerify = (send: HTTPSendRequester, config: Config, marketId
 		.sendRequest({ url: `${config.apiBase}/v1/settlement-risk/${marketId}`, method: 'GET', cacheSettings: { store: true, maxAge: '60s' } })
 		.result()
 	if (!ok(resp)) throw new Error(`settlement-risk ${marketId}: HTTP ${resp.statusCode}`)
-	const body = json(resp) as { attestation?: Attestation; market?: { question?: string; slug?: string; end_date?: string } }
+	const body = json(resp) as { attestation?: Attestation; market?: { question?: string; slug?: string; end_date?: string; gamma_end_date?: string | null } }
 	if (!body.attestation) throw new Error(`settlement-risk ${marketId}: no attestation in response`)
 
 	let keySet: KeySet | undefined
@@ -113,6 +114,7 @@ export const fetchAndVerify = (send: HTTPSendRequester, config: Config, marketId
 	const v = verifyAttestation(body.attestation, config.predgePublicKey, marketId, keySet)
 	return {
 		market_id: marketId,
+		version: body.attestation.version ?? 'predge-attest-v1',
 		canonical: body.attestation.canonical,
 		signature: body.attestation.signature,
 		public_key: body.attestation.public_key,
@@ -120,12 +122,13 @@ export const fetchAndVerify = (send: HTTPSendRequester, config: Config, marketId
 		content_hash: v.contentHash,
 		question: body.market?.question ?? '',
 		slug: body.market?.slug ?? '',
-		end_date: body.market?.end_date ?? '',
+		end_date: body.market?.gamma_end_date ?? body.market?.end_date ?? '', // renamed in payload version 3
 	}
 }
 
 const observationConsensus = ConsensusAggregationByFields<NodeObservation>({
 	market_id: identical,
+	version: identical,
 	canonical: identical,
 	signature: identical,
 	public_key: identical,
@@ -187,7 +190,7 @@ export function buildEvidence(runtime: Runtime<Config>, marketId: string): Evide
 	const http = new cre.capabilities.HTTPClient()
 	const obs = http.sendRequest(runtime, fetchAndVerify, observationConsensus)(cfg, marketId).result()
 	// Re-verify at DON level: the consensus value is what goes into the pack.
-	const v = verifyAttestation({ canonical: obs.canonical, signature: obs.signature, public_key: obs.public_key, kid: obs.kid, content_hash: obs.content_hash }, cfg.predgePublicKey, marketId)
+	const v = verifyAttestation({ version: obs.version, canonical: obs.canonical, signature: obs.signature, public_key: obs.public_key, kid: obs.kid, content_hash: obs.content_hash }, cfg.predgePublicKey, marketId)
 	const f: SignedFacts = v.facts
 	runtime.log(
 		`[${marketId}] signed record verified on every node (pinned key ${obs.kid}, key set, ed25519, sha256), consensus reached: uma_state=${f.uma_state} open_dispute=${f.open_dispute} disputes=${f.dispute_count} outcome=${f.onchain_resolution?.outcome ?? '-'} content_hash=${v.contentHash}`,
@@ -204,6 +207,7 @@ export function buildEvidence(runtime: Runtime<Config>, marketId: string): Evide
 		signature: obs.signature,
 		content_hash: v.contentHash,
 		canonical: obs.canonical,
+		signature_version: obs.version,
 	})
 	runtime.log(`[${marketId}] evidence pack status=${status} pack_hash=${packHash}`)
 	runtime.log(`[${marketId}] summary: ${pack.summary}`)

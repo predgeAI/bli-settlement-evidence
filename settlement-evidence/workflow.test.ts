@@ -9,6 +9,8 @@ import { buildEvidence, type Config, initWorkflow, onHttp, REPORT_PARAMS } from 
 const here = (p: string) => path.join(import.meta.dir, p)
 const staging = JSON.parse(readFileSync(here('config.staging.json'), 'utf8')) as Config
 const config = { ...staging, write: { ...staging.write, receiverAddress: '0x0000000000000000000000000000000000000000' } } as Config
+// The October 2026 fixtures were signed by the key of that time, revoked on 21 Oct 2026, and carry that day's key set.
+const october = { ...config, predgePublicKey: '13fa3d18a369e6c71bf941563ba47822b30182273d5106a0e8fb61c5016352d9' } as Config
 const fixture = (m: string) => readFileSync(here(`fixtures/settlement-risk-${m}.json`))
 const POLYGON = getNetwork({ chainFamily: 'evm', chainSelectorName: 'polygon-mainnet', isTestnet: false })!.chainSelector.selector
 const SEPOLIA = getNetwork({ chainFamily: 'evm', chainSelectorName: 'ethereum-testnet-sepolia', isTestnet: true })!.chainSelector.selector
@@ -21,6 +23,7 @@ const CTF_ABI = parseAbi([
 const CHAIN: Record<string, { den: bigint; num: bigint[] }> = {
 	'0x50d446794ad4e7b16e27e248ed841c76ca7edbb084907f61cd5a9d1f83cf96a8': { den: 0n, num: [0n, 0n] },
 	'0x4ba348328e4d4ddee9e6734c9a369b2e8138611651f9f6dc8f59dea51df6c734': { den: 1n, num: [0n, 1n] },
+	'0x3733a1b647e7364095736ab0966465d896a84cf3b6bc1695ca1f26c3239b3868': { den: 1n, num: [0n, 1n] }, // 2169995, "No"
 }
 
 function mocks() {
@@ -58,7 +61,7 @@ const runtimeWith = (cfg: Config) => {
 describe('buildEvidence', () => {
 	test('open dispute: fetches record + key set, reads the CTF on Polygon, no write without a receiver', () => {
 		const { urls, reads, writes } = mocks()
-		const r = buildEvidence(runtimeWith(config), '5219930')
+		const r = buildEvidence(runtimeWith(october), '5219930')
 		expect(urls).toEqual(['https://api.predge.io/v1/settlement-risk/5219930', 'https://api.predge.io/.well-known/predge-keys.json'])
 		expect(reads).toEqual(['getOutcomeSlotCount', 'payoutDenominator', 'payoutNumerators', 'payoutNumerators'])
 		expect(r).toMatchObject({ market_id: '5219930', status: 'open-dispute', open_dispute: true, dispute_count: 2 })
@@ -67,7 +70,7 @@ describe('buildEvidence', () => {
 
 	test('with a receiver: writes one DON report that decodes to the pack hash and status', () => {
 		const { writes } = mocks()
-		const cfg = { ...config, write: { ...config.write, receiverAddress: '0x00000000000000000000000000000000000000aa' } }
+		const cfg = { ...october, write: { ...config.write, receiverAddress: '0x00000000000000000000000000000000000000aa' } }
 		const r = buildEvidence(runtimeWith(cfg), '2241873')
 		expect(r.status).toBe('settled-differently')
 		expect(writes).toHaveLength(1)
@@ -94,16 +97,49 @@ describe('buildEvidence', () => {
 			body.attestation.canonical = body.attestation.canonical.replace('"outcome":"No"', '"outcome":"Yes"')
 			return { statusCode: 200, body: Buffer.from(JSON.stringify(body)), headers: {} }
 		}
-		expect(() => buildEvidence(runtimeWith(config), '2241873')).toThrow()
+		expect(() => buildEvidence(runtimeWith(october), '2241873')).toThrow()
 		expect(reads).toHaveLength(0)
 		expect(writes).toHaveLength(0)
+	})
+})
+
+describe('a live predge-attest-v2 record (2169995, 21 Dec 2026)', () => {
+	const serve = (edit: (body: { attestation: Record<string, unknown> }) => void = () => {}) => {
+		const m = mocks()
+		HttpActionsMock.testInstance().sendRequest = (req) => {
+			if (req.url.endsWith('predge-keys.json')) return { statusCode: 200, body: readFileSync(here('fixtures/predge-keys-2026-12-21.json')), headers: {} }
+			const body = JSON.parse(readFileSync(here('fixtures/settlement-risk-v2-2169995.json'), 'utf8'))
+			edit(body)
+			return { statusCode: 200, body: Buffer.from(JSON.stringify(body)), headers: {} }
+		}
+		return m
+	}
+	test('verifies against the key in config.staging.json and the pack says how it was signed', () => {
+		serve()
+		const r = buildEvidence(runtimeWith(config), '2169995')
+		const pack = r.pack as { provenance: Record<string, string>; market_metadata_unsigned: Record<string, string> }
+		expect(r.status).toBe('settled-as-proposed')
+		expect(pack.provenance.signature_version).toBe('predge-attest-v2')
+		expect(pack.provenance.signer_kid).toBe('998912866a4361a5')
+		expect(pack.market_metadata_unsigned.end_date).toBe('2026-07-01T04:00:00Z')
+	})
+	test('relabelled as v1, or an unknown version, stops the run', () => {
+		for (const version of ['predge-attest-v1', 'predge-attest-v3']) {
+			const { reads } = serve((b) => (b.attestation.version = version))
+			expect(() => buildEvidence(runtimeWith(config), '2169995')).toThrow()
+			expect(reads).toHaveLength(0)
+		}
+	})
+	test('a record under the revoked key is refused by the pinned key', () => {
+		mocks()
+		expect(() => buildEvidence(runtimeWith(config), '2241873')).toThrow('pinned')
 	})
 })
 
 describe('triggers', () => {
 	test('HTTP trigger takes {"market_id"} and returns the full pack', () => {
 		mocks()
-		const out = JSON.parse(onHttp(runtimeWith(config), { input: Buffer.from('{"market_id":"2241873"}') } as never))
+		const out = JSON.parse(onHttp(runtimeWith(october), { input: Buffer.from('{"market_id":"2241873"}') } as never))
 		expect(out.status).toBe('settled-differently')
 		expect(out.pack.kind).toBe('predge-settlement-evidence-v1')
 	})

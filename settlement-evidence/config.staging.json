@@ -2,7 +2,7 @@
   "schedule": "0 0 */6 * * *",
   "apiBase": "https://api.predge.io",
   "marketIds": ["5219930", "2241873"],
-  "predgePublicKey": "13fa3d18a369e6c71bf941563ba47822b30182273d5106a0e8fb61c5016352d9",
+  "predgePublicKey": "998912866a4361a5da16d95853d406c7b78b3887d45ff49c369db927c643aeed",
   "checkKeySet": true,
   "read": {
     "chainSelectorName": "polygon-mainnet",

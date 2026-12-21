@@ -14,7 +14,7 @@ export type CtfReading = {
 
 export type UnsignedMetadata = { question: string; slug: string; end_date: string }
 
-export type SignerInfo = { kid: string; public_key: string; signature: string; content_hash: `0x${string}`; canonical: string }
+export type SignerInfo = { kid: string; public_key: string; signature: string; content_hash: `0x${string}`; canonical: string; signature_version?: string }
 
 export const PACK_STATUS = {
 	'open-dispute': 1, // a dispute is open; the outcome is not final
@@ -153,13 +153,15 @@ export function buildPack(f: SignedFacts, meta: UnsignedMetadata, c: CtfReading,
 			signer_kid: s.kid,
 			public_key: s.public_key,
 			algorithm: 'ed25519',
+			// Only for v2, so a pack built from a v1 record keeps its bytes and its hash.
+			...(s.signature_version && s.signature_version !== 'predge-attest-v1' ? { signature_version: s.signature_version } : {}),
 			signature: s.signature,
 			content_hash: s.content_hash,
 			record_checked_at: f.checked_at,
 			record_issued_at: f.issued_at,
 			key_set: 'https://api.predge.io/.well-known/predge-keys.json',
 			canonicalization: 'https://data.predge.io/canonicalization.md',
-			signed_record_canonical: s.canonical, // the exact bytes Predge signed: re-verify with public_key + signature
+			signed_record_canonical: s.canonical, // the exact record text: re-verify with public_key + signature + signature_version (none = v1)
 			verified_by_every_node: ['signer is the pinned Predge key', 'kid active in key set', 'ed25519 signature', 'sha256(canonical) == content_hash'],
 		},
 		summary: '',

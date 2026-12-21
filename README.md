@@ -48,7 +48,7 @@ with a hash anchored on chain at the time it was made, removes that argument.
                         v                       v
  1  HTTP, every DON node     GET api.predge.io/v1/settlement-risk/<id>   + /.well-known/predge-keys.json
                              verify: signer = pinned Predge key, kid active in key set,
-                             ed25519 over `canonical`, sha256(canonical) == content_hash
+                             ed25519 (record version v1 or v2), sha256(canonical) == content_hash
                              consensus: identical on every field
  2  EVM read, Polygon        Conditional Tokens 0x4D97…6045 (what Polymarket pays out through):
     mainnet (read only)      getOutcomeSlotCount, payoutDenominator, payoutNumerators(i)
@@ -106,7 +106,7 @@ node and the pack hash is reproducible. Example (market 2241873, from `logs/pack
 | `settlement-evidence/workflow.ts` | The workflow: HTTP + cron triggers, HTTP fetch with consensus, Polygon CTF read, pack, DON report write. |
 | `settlement-evidence/logic.ts` | Verification: canonical JSON, ed25519 (`@noble/curves`, strict RFC 8032), sha256, key-set check. |
 | `settlement-evidence/evidence.ts` | Pack builder, status, CTF cross-check, deterministic summary. |
-| `settlement-evidence/*.test.ts` | 19 unit tests (real signed records as fixtures, mocked chain). |
+| `settlement-evidence/*.test.ts` | 25 unit tests (real signed records as fixtures, mocked chain). |
 | `settlement-evidence/scripts/verify-pack.ts` | Independent re-check of a pack (signature, rebuild, hash, optional live Polygon read). |
 | `settlement-evidence/scripts/check-registry.ts` | `eth_simulateV1` on Sepolia: the registry accepts the workflow's report from the forwarder only. |
 | `settlement-evidence/scripts/extract-pack.ts` | Pulls the pack out of a saved simulator log. |
@@ -142,7 +142,7 @@ cre workflow simulate ./settlement-evidence --target staging-settings --non-inte
 (cd contracts && npm install && node deploy.mjs)          # compile the registry (dry run)
 cd settlement-evidence
 bun scripts/extract-pack.ts ../logs/simulate-http-2241873.log > ../logs/pack-2241873.json
-bun scripts/verify-pack.ts ../logs/pack-2241873.json --rpc https://polygon-bor-rpc.publicnode.com
+bun scripts/verify-pack.ts ../logs/pack-2241873.json --allow-revoked --rpc https://polygon-bor-rpc.publicnode.com
 bun scripts/check-registry.ts ../logs/pack-2241873.json
 ```
 
@@ -198,6 +198,8 @@ Full output: [`logs/simulate-http-2241873.log`](logs/simulate-http-2241873.log),
 
 The cron trigger over both markets: [`logs/simulate-cron-both.log`](logs/simulate-cron-both.log).
 
+**Old signing key.** The records behind the packs and logs in `logs/` and the October fixtures in `settlement-evidence/fixtures/` were signed by Predge key `13fa3d18a369e6c7`. That key was revoked on 21 October 2026 (reason in the [key registry](https://api.predge.io/.well-known/predge-keys.json): Railway environment variable breach). The records are kept unchanged as history. A current verifier rejects them, so do not rely on their signatures. `verify-pack.ts` reads such a pack only with `--allow-revoked`, and the output below was recorded before the revocation.
+
 ### Independent re-check of the packs
 
 ```
@@ -242,7 +244,7 @@ Both markets: [`logs/verify-5219930.log`](logs/verify-5219930.log), [`logs/verif
   DON consensus does that, and the on-chain anchor dates it.
 - `risk_level` and `recommendation` are Predge's reading of chain facts, passed through unchanged.
   Nothing in the pack is legal advice or an opinion on the merits.
-- The trust anchor is in config: the Predge ed25519 key `13fa3d18…52d9` (kid `13fa3d18a369e6c7`),
+- The trust anchor is in config: the Predge ed25519 key `99891286…aeed` (kid `998912866a4361a5`),
   also checked against `https://api.predge.io/.well-known/predge-keys.json`. Canonicalization:
   `https://data.predge.io/canonicalization.md`.
 - No LLM is used. An LLM summary could be added as an optional extra on top of the deterministic one,
