@@ -22,6 +22,7 @@ export const canon = (v: unknown): string => {
 export const sha256Hex = (s: string): `0x${string}` => `0x${bytesToHex(sha256(utf8ToBytes(s)))}`
 
 export type Attestation = {
+	version?: string
 	canonical: string
 	signature: string
 	public_key: string
@@ -62,6 +63,16 @@ export type SignedFacts = {
 	issued_at: string
 }
 
+/**
+ * What a signature covers, by the envelope `version` (canonicalization.md, section 4a): v1 signs `canonical` itself,
+ * v2 signs "predge-attest-v2\n" + its sha256 in hex. The version is read, never guessed. No version means v1.
+ */
+export const signedMessage = (version: string | undefined, canonical: string): Uint8Array => {
+	if (version === undefined || version === 'predge-attest-v1') return utf8ToBytes(canonical)
+	if (version === 'predge-attest-v2') return utf8ToBytes(`predge-attest-v2\n${bytesToHex(sha256(utf8ToBytes(canonical)))}`)
+	throw new Error(`unsupported attestation version ${version}`)
+}
+
 const strip0x = (h: string) => (h.startsWith('0x') ? h.slice(2) : h)
 const lc = (h: string) => strip0x(h).toLowerCase()
 
@@ -70,7 +81,7 @@ const lc = (h: string) => strip0x(h).toLowerCase()
  * Throws with a reason on any failure:
  *  1. the signer is the pinned Predge key (a valid signature from another key is rejected);
  *  2. if a key set is given, the key is listed there, active, ed25519, role "attestation", same kid;
- *  3. ed25519 over the exact UTF-8 bytes of `canonical` (strict RFC 8032, no ZIP-215 leniency);
+ *  3. ed25519 over the message the envelope `version` defines (strict RFC 8032, no ZIP-215 leniency);
  *  4. sha256(canonical) equals the published `content_hash`;
  *  5. `payload`, if it is an object, re-canonicalises to exactly `canonical`;
  *  6. the record is a settlement-risk record for the market that was asked for.
@@ -92,13 +103,14 @@ export function verifyAttestation(a: Attestation, pinnedPublicKey: string, expec
 		}
 	}
 	const msg = utf8ToBytes(a.canonical)
+	const signed = signedMessage(a.version, a.canonical)
 	let sigOk = false
 	try {
-		sigOk = ed25519.verify(hexToBytes(strip0x(a.signature)), msg, hexToBytes(strip0x(a.public_key)), { zip215: false })
+		sigOk = ed25519.verify(hexToBytes(strip0x(a.signature)), signed, hexToBytes(strip0x(a.public_key)), { zip215: false })
 	} catch {
 		sigOk = false
 	}
-	if (!sigOk) throw new Error('ed25519 signature does not verify over canonical')
+	if (!sigOk) throw new Error(`ed25519 signature does not verify as ${a.version ?? 'predge-attest-v1'}`)
 
 	const contentHash = `0x${bytesToHex(sha256(msg))}` as `0x${string}`
 	if (a.content_hash !== undefined && lc(a.content_hash) !== contentHash.slice(2)) {

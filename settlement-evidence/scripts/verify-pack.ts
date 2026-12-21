@@ -1,6 +1,8 @@
 // Independent check of an evidence pack, for the other side's expert or a court-appointed one.
-//   bun scripts/verify-pack.ts ../logs/pack-2241873.json [--rpc https://polygon-bor-rpc.publicnode.com]
-// 1. re-verifies the embedded signed Predge record (pinned key, ed25519, sha256 == content_hash);
+//   bun scripts/verify-pack.ts <pack.json> [--allow-revoked] [--rpc https://polygon-bor-rpc.publicnode.com]
+// 1. re-verifies the embedded signed Predge record (pinned key, ed25519, sha256 == content_hash).
+//    A record under a revoked key is refused, because a leaked key can backdate. --allow-revoked reads
+//    one anyway, for packs kept as history (../logs, 14 Oct 2026);
 // 2. rebuilds the pack from that record + the CTF reading in the pack and checks it is identical,
 //    so no field of the pack was edited after the workflow produced it;
 // 3. prints the pack hash to look up on chain (SettlementEvidenceRegistry.isAnchored(packHash));
@@ -11,19 +13,27 @@ import { decodeFunctionResult, encodeFunctionData, type Hex, parseAbi } from 'vi
 import { buildPack } from '../evidence'
 import { canon, sha256Hex, verifyAttestation } from '../logic'
 
-const PINNED = '13fa3d18a369e6c71bf941563ba47822b30182273d5106a0e8fb61c5016352d9'
+// Current key, then the retired one: records it signed stay valid (api.predge.io/.well-known/predge-keys.json).
+const PINNED = ['998912866a4361a5da16d95853d406c7b78b3887d45ff49c369db927c643aeed', '3b6551a6439b9bda0de7e3b8dc89f276b2141fdfde310f762e663ab4ba2e9d1b']
+const REVOKED = ['13fa3d18a369e6c71bf941563ba47822b30182273d5106a0e8fb61c5016352d9'] // 21 Oct 2026
 const file = process.argv[2]
 const rpcIdx = process.argv.indexOf('--rpc')
 const pack = JSON.parse(readFileSync(file, 'utf8'))
 const p = pack.provenance
-const v = verifyAttestation({ canonical: p.signed_record_canonical, signature: p.signature, public_key: p.public_key, content_hash: p.content_hash }, PINNED, pack.market.market_id)
-console.log(`1. signed record: OK (key ${v.kid}, ed25519 verified, sha256 ${v.contentHash})`)
+const revoked = REVOKED.includes(p.public_key)
+if (revoked && !process.argv.includes('--allow-revoked')) {
+	console.log(`1. FAIL: signed by key ${p.signer_kid}, revoked on 21 Oct 2026 (--allow-revoked to read a pack kept as history)`)
+	process.exit(1)
+}
+const pin = [...PINNED, ...(revoked ? REVOKED : [])].find((k) => k === p.public_key) ?? PINNED[0]
+const v = verifyAttestation({ version: p.signature_version, canonical: p.signed_record_canonical, signature: p.signature, public_key: p.public_key, content_hash: p.content_hash }, pin, pack.market.market_id)
+console.log(`1. signed record: OK (key ${v.kid}, ed25519 verified, sha256 ${v.contentHash})${revoked ? ' REVOKED KEY, history only' : ''}`)
 
 const { packHash } = buildPack(
 	v.facts,
 	{ question: pack.market_metadata_unsigned.question, slug: pack.market_metadata_unsigned.slug, end_date: pack.market_metadata_unsigned.end_date },
 	{ contract: pack.polygon_ctf_check.contract, outcome_slot_count: pack.polygon_ctf_check.outcome_slot_count, payout_denominator: pack.polygon_ctf_check.payout_denominator, payout_numerators: pack.polygon_ctf_check.payout_numerators },
-	{ kid: p.signer_kid, public_key: p.public_key, signature: p.signature, content_hash: v.contentHash, canonical: p.signed_record_canonical },
+	{ kid: p.signer_kid, public_key: p.public_key, signature: p.signature, content_hash: v.contentHash, canonical: p.signed_record_canonical, signature_version: p.signature_version },
 )
 const given = sha256Hex(canon(pack))
 if (given !== packHash) {
